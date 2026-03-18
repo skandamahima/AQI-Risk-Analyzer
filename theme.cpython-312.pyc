@@ -1,0 +1,6 @@
+import joblib
+
+def load_model():
+    model = joblib.load("models/aqi_random_forest_model.pkl")
+    features = joblib.load("models/aqi_features.pkl")
+    return model, features

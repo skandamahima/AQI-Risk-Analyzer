@@ -1,0 +1,148 @@
+import base64
+import pathlib
+import streamlit as st
+
+def inject_background():
+    # ── Load background image ──────────────────────────────────────────────────
+    img_path = pathlib.Path("static/bg.jpg")
+    try:
+        img_b64 = base64.b64encode(img_path.read_bytes()).decode()
+        ext = img_path.suffix.lstrip(".")
+        bg_css = f"""
+        .stApp {{
+            background-image:
+                linear-gradient(rgba(2,8,23,0.75), rgba(2,8,23,0.85)),
+                url("data:image/{ext};base64,{img_b64}");
+            background-size: cover;
+            background-position: center;
+            background-attachment: fixed;
+            background-repeat: no-repeat;
+        }}
+        """
+    except FileNotFoundError:
+        bg_css = """
+        .stApp {
+            background: linear-gradient(160deg, #020817 0%, #0a1628 50%, #060d1a 100%);
+            background-attachment: fixed;
+        }
+        """
+
+    st.markdown(f"""
+    <style>
+    /* ── Responsive Layout & Scaling Fix ────────────────────────────────────── */
+    [data-testid="stAppViewContainer"] {{
+        padding: 0px 1rem;
+    }}
+    
+    /* Ensure the main block doesn't expand past screen width */
+    .block-container {{
+        padding-top: 2rem !important;
+        padding-bottom: 2rem !important;
+        max-width: 95% !important;
+    }}
+
+    /* Fix for "Auto-Zoom" on mobile/laptop: prevents browser font scaling issues */
+    html {{
+        overflow-x: hidden;
+        -webkit-text-size-adjust: 100%;
+    }}
+
+    /* ── Background ───────────────────────────────────────────────────────── */
+    {bg_css}
+
+    /* ── Text Styling (Targeted to avoid breaking UI components) ─────────── */
+    .stMarkdown, p, span, li, label, [data-testid="stWidgetLabel"] {{
+        color: #f1f5f9 !important;
+    }}
+
+    h1, h2, h3, h4, h5, h6 {{
+        color: #ffffff !important;
+        text-shadow: 0 2px 8px rgba(0,0,0,0.5) !important;
+        font-weight: 700 !important;
+    }}
+
+    /* ── Sidebar ───────────────────────────────────────────────────────────── */
+    [data-testid="stSidebar"] {{
+        background: rgba(2,8,23,0.95) !important;
+        border-right: 1px solid rgba(14,165,233,0.15) !important;
+    }}
+
+    /* ── Metric cards ──────────────────────────────────────────────────────── */
+    [data-testid="stMetric"] {{
+        background: rgba(15, 23, 42, 0.6) !important;
+        border: 1px solid rgba(14,165,233,0.2) !important;
+        border-radius: 12px !important;
+        padding: 1rem !important;
+        backdrop-filter: blur(12px) !important;
+        transition: transform 0.2s ease;
+    }}
+    [data-testid="stMetric"]:hover {{
+        transform: translateY(-2px);
+        border-color: rgba(14,165,233,0.5);
+    }}
+    [data-testid="stMetricLabel"] > div {{ color: #94a3b8 !important; }}
+    [data-testid="stMetricValue"] > div {{ color: #38bdf8 !important; }}
+
+    /* ── Buttons ───────────────────────────────────────────────────────────── */
+    .stButton > button {{
+        background: linear-gradient(135deg, #0ea5e9, #6366f1) !important;
+        color: white !important;
+        border: none !important;
+        width: 100%;
+        border-radius: 8px !important;
+        padding: 0.5rem 1rem !important;
+        font-weight: 600 !important;
+        box-shadow: 0 4px 12px rgba(14,165,233,0.2) !important;
+    }}
+    
+    /* ── Selectboxes & Inputs Fix (White Text Visibility) ──────────────────── */
+    div[data-baseweb="select"] > div {{
+        background-color: rgba(2,8,23,0.8) !important;
+        border-color: rgba(14,165,233,0.3) !important;
+    }}
+
+    /* This targets the dropdown list specifically to fix the visibility issue */
+    [data-baseweb="popover"] ul {{
+        background-color: #0f172a !important; /* Deep navy background */
+        border: 1px solid rgba(14,165,233,0.3) !important;
+    }}
+
+    [data-baseweb="popover"] li {{
+        color: #ffffff !important; /* White text for options */
+        background-color: transparent !important;
+    }}
+
+    [data-baseweb="popover"] li:hover {{
+        background-color: rgba(14,165,233,0.3) !important; /* Blue highlight on hover */
+    }}
+
+    /* Ensure the values inside the selectbox are visible too */
+    [data-testid="stSelectbox"] div[data-baseweb="select"] div {{
+        color: #ffffff !important;
+    }}
+    
+    /* ── Expanders & Containers (Hotspot Map / Simulator) ─────────────────── */
+    [data-testid="stExpander"] {{
+        background: rgba(15, 23, 42, 0.4) !important;
+        border: 1px solid rgba(14,165,233,0.15) !important;
+        border-radius: 10px !important;
+        overflow: hidden;
+    }}
+
+    /* Map Fix: Ensure Folium/Iframe doesn't cause overflow */
+    iframe {{
+        border-radius: 10px !important;
+        max-width: 100% !important;
+    }}
+
+    /* ── Scrollbar ─────────────────────────────────────────────────────────── */
+    ::-webkit-scrollbar {{ width: 8px; height: 8px; }}
+    ::-webkit-scrollbar-track {{ background: rgba(2,8,23,0.3); }}
+    ::-webkit-scrollbar-thumb {{
+        background: rgba(14,165,233,0.3);
+        border-radius: 10px;
+    }}
+    ::-webkit-scrollbar-thumb:hover {{ background: rgba(14,165,233,0.5); }}
+
+    </style>
+    """, unsafe_allow_html=True)

@@ -1,0 +1,508 @@
+# pages/2_Health_Impact_Simulator.py
+
+import streamlit as st
+import pandas as pd
+import plotly.graph_objects as go
+import requests
+from utils.fetch_realtime_data import fetch_realtime_pollutants
+from utils.model_loader import load_model
+from utils.theme import inject_background
+
+st.set_page_config(page_title="Health Impact & What-If Simulator", layout="wide")
+inject_background()
+
+st.info(
+    "📌 **Disclaimer:** This simulator is for awareness and education only. "
+    "Health risk percentages are based on WHO and Indian ICMR studies — not predictions from our model. "
+    "The What-If scenarios use linear approximations for demonstration purposes."
+)
+
+st.title("🏥 Health Impact Visualization & What-If Simulator")
+st.markdown("Understand how AQI affects your health — and what policy changes could do.")
+
+st.divider()
+
+# ── Groq API for AI summaries ─────────────────────────────────────────────────
+GROQ_API_KEY = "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"   # ← same key as in app.py
+
+def call_groq(prompt):
+    try:
+        response = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {GROQ_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": "llama-3.3-70b-versatile",
+                "max_tokens": 300,
+                "messages": [
+                    {"role": "system", "content": "You are a concise public health analyst. Summarize data findings clearly in 3–4 sentences. No bullet points. No preamble."},
+                    {"role": "user",   "content": prompt}
+                ]
+            }
+        )
+        if response.status_code != 200:
+            return f"⚠️ AI summary unavailable: {response.json()}"
+        return response.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        return f"⚠️ AI summary unavailable: {e}"
+
+
+# ── Auto-fetch live AQI ───────────────────────────────────────────────────────
+@st.cache_data(ttl=300)
+def get_live_aqi():
+    try:
+        pollutants = fetch_realtime_pollutants()
+        df         = pd.read_csv("data/bengaluru_aqi_predictions.csv")
+        aqi_series = df["AQI"].dropna().values
+        input_data = {
+            "AQI_lag1":  float(aqi_series[-1]),
+            "AQI_lag2":  float(aqi_series[-2]),
+            "AQI_roll3": float(aqi_series[-3:].mean()),
+            "AQI_roll7": float(aqi_series[-7:].mean()),
+            "PM2.5": pollutants["PM2.5"], "PM10": pollutants["PM10"],
+            "NO2":   pollutants["NO2"],   "CO":   pollutants["CO"],
+            "SO2":   pollutants["SO2"],
+        }
+        model, feature_names = load_model()
+        input_df  = pd.DataFrame([input_data])[feature_names]
+        predicted = float(model.predict(input_df)[0])
+        return round(predicted, 1), None
+    except Exception as e:
+        return 163.0, str(e)
+
+
+with st.spinner("🔄 Fetching live AQI for Bengaluru..."):
+    live_aqi, error = get_live_aqi()
+
+if error:
+    st.warning(f"⚠️ Could not fetch live data ({error}). Using fallback AQI: {live_aqi}")
+else:
+    st.success(f"✅ Live Predicted AQI for Bengaluru: **{live_aqi}** — auto-loaded from real-time data")
+
+st.divider()
+
+# ── WHO / ICMR Health Risk Data ───────────────────────────────────────────────
+health_data = {
+    "AQI": [50, 100, 150, 200, 250, 300, 400],
+    "Asthma Attack Risk (%)":         [5,  15, 30, 45, 60, 75, 90],
+    "COPD Exacerbation Risk (%)":     [3,  12, 25, 40, 55, 70, 88],
+    "Heart Disease Risk (%)":         [2,   8, 18, 30, 42, 58, 80],
+    "Respiratory Infection Risk (%)": [4,  10, 22, 35, 50, 65, 85],
+    "Eye/Nose Irritation Risk (%)":   [10, 25, 45, 60, 75, 85, 95],
+}
+conditions    = list(health_data.keys())[1:]
+display_names = ["Asthma Attack", "COPD Exacerbation", "Heart Disease",
+                 "Respiratory Infection", "Eye/Nose Irritation"]
+colors        = ["#EF4444", "#F97316", "#8B5CF6", "#3B82F6", "#10B981"]
+
+def interpolate_risk(aqi_val, aqi_list, risk_list):
+    if aqi_val <= aqi_list[0]:  return risk_list[0]
+    if aqi_val >= aqi_list[-1]: return risk_list[-1]
+    for i in range(len(aqi_list) - 1):
+        if aqi_list[i] <= aqi_val <= aqi_list[i + 1]:
+            ratio = (aqi_val - aqi_list[i]) / (aqi_list[i + 1] - aqi_list[i])
+            return round(risk_list[i] + ratio * (risk_list[i + 1] - risk_list[i]), 1)
+
+def aqi_color(v):
+    if v <= 50:    return "#22c55e"
+    elif v <= 100: return "#86efac"
+    elif v <= 200: return "#facc15"
+    elif v <= 300: return "#f97316"
+    elif v <= 400: return "#ef4444"
+    else:          return "#7f1d1d"
+
+def aqi_label(v):
+    if v <= 50:    return "Good"
+    elif v <= 100: return "Satisfactory"
+    elif v <= 200: return "Moderate"
+    elif v <= 300: return "Poor"
+    elif v <= 400: return "Very Poor"
+    else:          return "Severe"
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 1 — Health Risk Chart
+# ══════════════════════════════════════════════════════════════════════════════
+st.subheader("📊 Section 1: AQI vs Health Risk (WHO & ICMR Studies)")
+st.markdown(
+    f"Slider is **auto-set to today's live predicted AQI ({live_aqi})**. "
+    "Drag to explore what happens at other AQI levels."
+)
+
+selected_aqi = st.slider(
+    "🎚️ Select AQI to see health impacts",
+    min_value=0, max_value=500,
+    value=int(live_aqi), step=5,
+    help="Auto-loaded from today's live Bengaluru AQI prediction"
+)
+
+risks_at_aqi = [
+    interpolate_risk(selected_aqi, health_data["AQI"], health_data[c])
+    for c in conditions
+]
+
+# ── Risk metric cards ─────────────────────────────────────────────────────────
+cols = st.columns(5)
+for i, col in enumerate(cols):
+    col.metric(
+        label=display_names[i],
+        value=f"{risks_at_aqi[i]}%",
+        delta=f"at AQI {selected_aqi}",
+        delta_color="inverse"
+    )
+
+# ── Bar chart ─────────────────────────────────────────────────────────────────
+fig_bar = go.Figure(go.Bar(
+    x=display_names, y=risks_at_aqi,
+    marker_color=colors,
+    text=[f"{r}%" for r in risks_at_aqi],
+    textposition="outside",
+))
+fig_bar.update_layout(
+    title=f"Health Risks at AQI {selected_aqi}{'  ← Live AQI' if selected_aqi == int(live_aqi) else ''}",
+    xaxis_title="Health Condition", yaxis_title="Increased Risk (%)",
+    plot_bgcolor="#0f172a", paper_bgcolor="#0f172a",
+    font=dict(color="white"), height=380,
+    yaxis=dict(range=[0, 110]),
+)
+fig_bar.update_xaxes(gridcolor="#1e293b")
+fig_bar.update_yaxes(gridcolor="#1e293b")
+st.plotly_chart(fig_bar, use_container_width=True)
+
+# ── AI Summary for Section 1 ──────────────────────────────────────────────────
+s1_cache_key = f"s1_{selected_aqi}"
+if st.session_state.get("s1_cache_key") != s1_cache_key:
+    with st.spinner("🤖 Generating AI health summary..."):
+        s1_prompt = f"""At AQI {selected_aqi} in Bengaluru, the health risks based on WHO and ICMR studies are:
+- Asthma Attack: {risks_at_aqi[0]}%
+- COPD Exacerbation: {risks_at_aqi[1]}%
+- Heart Disease: {risks_at_aqi[2]}%
+- Respiratory Infection: {risks_at_aqi[3]}%
+- Eye/Nose Irritation: {risks_at_aqi[4]}%
+
+The AQI category is: {aqi_label(selected_aqi)}.
+
+Summarize what these risk levels mean for the general population of Bengaluru in 3–4 sentences. Mention which condition is most at risk and what people should generally do."""
+        s1_summary = call_groq(s1_prompt)
+    st.session_state["s1_cache_key"] = s1_cache_key
+    st.session_state["s1_summary"]   = s1_summary
+else:
+    s1_summary = st.session_state["s1_summary"]
+
+st.markdown("##### 🤖 AI Health Summary")
+st.info(s1_summary)
+
+st.divider()
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SECTION 2 — What-If Policy Simulator
+# ══════════════════════════════════════════════════════════════════════════════
+st.subheader("🔮 Section 2: What-If Policy Simulator")
+st.markdown(
+    "Use **decrease sliders** to simulate pollution control measures. "
+    "Use **increase sliders** to simulate worsening conditions (e.g. more traffic, more construction). "
+    "Base AQI is auto-loaded from today's live prediction."
+)
+
+base_aqi = st.number_input(
+    "📍 Base AQI (auto-loaded from live prediction)",
+    min_value=10, max_value=500,
+    value=int(live_aqi), step=1,
+    help="Automatically set to today's predicted AQI. You can manually override."
+)
+
+# ── Pollution source weights (CPCB Bengaluru) ─────────────────────────────────
+WEIGHTS = {
+    "traffic":      0.35,
+    "industry":     0.18,
+    "construction": 0.12,
+    "crop_burning": 0.10,
+    "ev_adoption":  0.15,
+    "green_cover":  0.10,
+}
+
+st.markdown("---")
+
+# ── DECREASE sliders (pollution control) ─────────────────────────────────────
+st.markdown("#### ✅ Pollution Control Interventions — *These REDUCE AQI*")
+st.caption("Simulate what happens when city takes action to reduce pollution sources.")
+
+dcol1, dcol2 = st.columns(2)
+
+with dcol1:
+    traffic_reduce = st.slider(
+        "🚗 Traffic Reduction (%) — e.g. odd-even scheme, WFH days",
+        0, 50, 0, step=5,
+        help="If vehicle traffic reduces by this %, AQI drops proportionally. Odd-even ~15–20%, full restriction ~40–50%."
+    )
+    industry_reduce = st.slider(
+        "🏭 Industrial Emission Controls (%) — e.g. Peenya factory norms",
+        0, 60, 0, step=5,
+        help="If factories reduce emissions by this % (stricter KSPCB norms, filters), AQI drops."
+    )
+    construction_reduce = st.slider(
+        "🏗️ Construction Dust Control (%) — e.g. water spraying, dust nets",
+        0, 30, 0, step=5,
+        help="If X% of construction sites use dust suppression measures, AQI drops."
+    )
+
+with dcol2:
+    crop_reduce = st.slider(
+        "🌾 Crop Burning Reduction (%) — e.g. alternate disposal for farmers",
+        0, 40, 0, step=5,
+        help="If crop burning in surrounding districts reduces by X%, Bengaluru AQI improves."
+    )
+    ev_increase = st.slider(
+        "⚡ EV Adoption / Cleaner Fuel (%) — e.g. BS-VI compliance, EVs",
+        0, 30, 0, step=5,
+        help="If X% more vehicles switch to EV or BS-VI fuel, tailpipe emissions and AQI reduce."
+    )
+    green_increase = st.slider(
+        "🌳 Green Cover Increase (%) — e.g. tree plantation drives",
+        0, 20, 0, step=5,
+        help="If green cover increases by X%, trees absorb PM2.5 and AQI improves."
+    )
+
+st.markdown("---")
+
+# ── INCREASE sliders (worsening conditions) ───────────────────────────────────
+st.markdown("#### ⚠️ Worsening Conditions — *These INCREASE AQI*")
+st.caption("Simulate what happens if pollution sources get worse — more traffic, more construction, etc.")
+
+icol1, icol2 = st.columns(2)
+
+with icol1:
+    traffic_increase = st.slider(
+        "🚗 Traffic Increase (%) — e.g. festival season, road expansion",
+        0, 50, 0, step=5,
+        help="If vehicle traffic increases by X% (like during Diwali or major events), AQI worsens."
+    )
+    industry_increase = st.slider(
+        "🏭 Industrial Activity Increase (%) — e.g. new factories, lax norms",
+        0, 40, 0, step=5,
+        help="If industrial output or number of factories increases by X%, AQI worsens."
+    )
+    construction_increase = st.slider(
+        "🏗️ Construction Activity Increase (%) — e.g. metro expansion, new projects",
+        0, 30, 0, step=5,
+        help="If construction activity increases by X% with no dust control, AQI worsens."
+    )
+
+with icol2:
+    crop_increase = st.slider(
+        "🌾 Crop Burning Increase (%) — e.g. more stubble burning seasons",
+        0, 40, 0, step=5,
+        help="If crop burning in surrounding areas increases by X%, Bengaluru AQI worsens."
+    )
+    ev_decrease = st.slider(
+        "⚡ EV / Clean Fuel Adoption Drop (%) — e.g. reverting to older vehicles",
+        0, 20, 0, step=5,
+        help="If clean fuel adoption reverses by X%, emissions and AQI increase."
+    )
+    green_decrease = st.slider(
+        "🌳 Green Cover Loss (%) — e.g. deforestation, lake encroachment",
+        0, 20, 0, step=5,
+        help="If green cover reduces by X% (like Bengaluru's 78% loss since 1973), AQI worsens."
+    )
+
+# ── Net AQI calculation ───────────────────────────────────────────────────────
+total_decrease_pct = (
+    (traffic_reduce     / 100) * WEIGHTS["traffic"]      +
+    (industry_reduce    / 100) * WEIGHTS["industry"]     +
+    (construction_reduce/ 100) * WEIGHTS["construction"] +
+    (crop_reduce        / 100) * WEIGHTS["crop_burning"] +
+    (ev_increase        / 100) * WEIGHTS["ev_adoption"]  +
+    (green_increase     / 100) * WEIGHTS["green_cover"]
+)
+
+total_increase_pct = (
+    (traffic_increase     / 100) * WEIGHTS["traffic"]      +
+    (industry_increase    / 100) * WEIGHTS["industry"]     +
+    (construction_increase/ 100) * WEIGHTS["construction"] +
+    (crop_increase        / 100) * WEIGHTS["crop_burning"] +
+    (ev_decrease          / 100) * WEIGHTS["ev_adoption"]  +
+    (green_decrease       / 100) * WEIGHTS["green_cover"]
+)
+
+net_change_pct = total_increase_pct - total_decrease_pct
+aqi_change     = round(base_aqi * net_change_pct, 1)
+new_aqi        = max(round(base_aqi + aqi_change, 1), 5.0)
+direction      = "increased" if aqi_change > 0 else "decreased"
+abs_change     = abs(aqi_change)
+net_pct        = round(abs(net_change_pct) * 100, 1)
+
+# ── Results ───────────────────────────────────────────────────────────────────
+st.markdown("---")
+st.markdown("#### 📉 Simulation Results")
+
+res1, res2, res3 = st.columns(3)
+res1.metric("Base AQI",   f"{base_aqi}")
+res2.metric(
+    "Simulated AQI", f"{new_aqi}",
+    delta=f"{'↑' if aqi_change > 0 else '↓'} {abs_change} pts",
+    delta_color="normal" if aqi_change > 0 else "inverse"
+)
+res3.metric(
+    "Net Change", f"{'+' if aqi_change >= 0 else ''}{round(net_change_pct*100,1)}%",
+    delta="worsened" if aqi_change > 0 else "improved",
+    delta_color="normal" if aqi_change > 0 else "inverse"
+)
+
+# ── Gauge charts ──────────────────────────────────────────────────────────────
+def make_gauge(title, aqi_val):
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number",
+        value=aqi_val,
+        title={"text": f"{title}<br><span style='font-size:0.9em;color:{aqi_color(aqi_val)}'>{aqi_label(aqi_val)}</span>"},
+        gauge={
+            "axis": {"range": [0, 500], "tickcolor": "white"},
+            "bar":  {"color": aqi_color(aqi_val)},
+            "steps": [
+                {"range": [0,   50],  "color": "#14532d"},
+                {"range": [50,  100], "color": "#166534"},
+                {"range": [100, 200], "color": "#713f12"},
+                {"range": [200, 300], "color": "#7c2d12"},
+                {"range": [300, 400], "color": "#7f1d1d"},
+                {"range": [400, 500], "color": "#450a0a"},
+            ],
+            "threshold": {"line": {"color": "white", "width": 3}, "thickness": 0.75, "value": aqi_val}
+        }
+    ))
+    fig.update_layout(
+        paper_bgcolor="#0f172a", font=dict(color="white", size=14),
+        height=280, margin=dict(l=20, r=20, t=60, b=20)
+    )
+    return fig
+
+g1, g2 = st.columns(2)
+with g1:
+    st.plotly_chart(make_gauge("📍 Base AQI", base_aqi), use_container_width=True)
+with g2:
+    st.plotly_chart(make_gauge("🔮 Simulated AQI", new_aqi), use_container_width=True)
+
+# ── Before vs After health risk comparison ────────────────────────────────────
+st.markdown("#### 🏥 Health Risk Change After Simulation")
+
+before_risks = [interpolate_risk(base_aqi, health_data["AQI"], health_data[c]) for c in conditions]
+after_risks  = [interpolate_risk(new_aqi,  health_data["AQI"], health_data[c]) for c in conditions]
+diff_risks   = [round(a - b, 1) for a, b in zip(after_risks, before_risks)]  # positive = worse
+
+fig_compare = go.Figure()
+fig_compare.add_trace(go.Bar(
+    name="Base AQI",      x=display_names, y=before_risks,
+    marker_color="#3B82F6", text=[f"{r}%" for r in before_risks], textposition="outside"
+))
+fig_compare.add_trace(go.Bar(
+    name="Simulated AQI", x=display_names, y=after_risks,
+    marker_color="#F97316" if aqi_change > 0 else "#22C55E",
+    text=[f"{r}%" for r in after_risks], textposition="outside"
+))
+fig_compare.update_layout(
+    barmode="group",
+    title=f"Health Risk: Base AQI ({base_aqi}) vs Simulated AQI ({new_aqi})",
+    xaxis_title="Health Condition", yaxis_title="Increased Risk (%)",
+    plot_bgcolor="#0f172a", paper_bgcolor="#0f172a",
+    font=dict(color="white"), legend=dict(bgcolor="#1e293b"),
+    height=420, yaxis=dict(range=[0, 110])
+)
+fig_compare.update_xaxes(gridcolor="#1e293b")
+fig_compare.update_yaxes(gridcolor="#1e293b")
+st.plotly_chart(fig_compare, use_container_width=True)
+
+# ── Summary table with color legend ──────────────────────────────────────────
+st.markdown("#### 📋 Risk Change Summary")
+
+# Color legend explanation
+st.markdown("""
+> 🎨 **Color Guide for 'Risk Change (%)' column:**
+> - 🟢 **Dark Green** → Large improvement (risk reduced significantly)
+> - 🟡 **Yellow/Light Green** → Small improvement (minor risk reduction)
+> - 🟠 **Orange** → Small worsening (slight risk increase)
+> - 🔴 **Red** → Large worsening (risk increased significantly)
+> - ⬜ **Near-white** → No change (sliders at neutral)
+""")
+
+summary_df = pd.DataFrame({
+    "Health Condition": display_names,
+    "Base Risk (%)":    before_risks,
+    "Simulated Risk (%)": after_risks,
+    "Risk Change (%)":  diff_risks,
+})
+
+# Use RdYlGn reversed: negative diff (improvement) = green, positive (worse) = red
+st.dataframe(
+    summary_df.style
+        .background_gradient(subset=["Risk Change (%)"], cmap="RdYlGn_r")
+        .format({
+            "Base Risk (%)":      "{:.1f}",
+            "Simulated Risk (%)": "{:.1f}",
+            "Risk Change (%)":    "{:+.1f}",
+        }),
+    use_container_width=True, hide_index=True
+)
+
+# ── AI Summary for Section 2 ──────────────────────────────────────────────────
+active_decreases = []
+if traffic_reduce > 0:      active_decreases.append(f"traffic reduced by {traffic_reduce}%")
+if industry_reduce > 0:     active_decreases.append(f"industrial emissions controlled by {industry_reduce}%")
+if construction_reduce > 0: active_decreases.append(f"construction dust controlled by {construction_reduce}%")
+if crop_reduce > 0:         active_decreases.append(f"crop burning reduced by {crop_reduce}%")
+if ev_increase > 0:         active_decreases.append(f"EV/clean fuel adoption increased by {ev_increase}%")
+if green_increase > 0:      active_decreases.append(f"green cover increased by {green_increase}%")
+
+active_increases = []
+if traffic_increase > 0:      active_increases.append(f"traffic increased by {traffic_increase}%")
+if industry_increase > 0:     active_increases.append(f"industrial activity increased by {industry_increase}%")
+if construction_increase > 0: active_increases.append(f"construction activity increased by {construction_increase}%")
+if crop_increase > 0:         active_increases.append(f"crop burning increased by {crop_increase}%")
+if ev_decrease > 0:           active_increases.append(f"clean fuel adoption dropped by {ev_decrease}%")
+if green_decrease > 0:        active_increases.append(f"green cover reduced by {green_decrease}%")
+
+s2_cache_key = f"s2_{base_aqi}_{new_aqi}_{aqi_change}"
+if st.session_state.get("s2_cache_key") != s2_cache_key:
+    with st.spinner("🤖 Generating AI policy summary..."):
+        interventions_text = ""
+        if active_decreases:
+            interventions_text += "Pollution control measures applied: " + ", ".join(active_decreases) + ". "
+        if active_increases:
+            interventions_text += "Worsening conditions simulated: " + ", ".join(active_increases) + ". "
+        if not active_decreases and not active_increases:
+            interventions_text = "No interventions applied — all sliders at zero."
+
+        s2_prompt = f"""A What-If simulation for Bengaluru air quality shows:
+- Base AQI: {base_aqi} ({aqi_label(base_aqi)})
+- Simulated AQI after interventions: {new_aqi} ({aqi_label(new_aqi)})
+- AQI {direction} by {abs_change} points ({net_pct}%)
+- {interventions_text}
+- Health risk changes: Asthma {diff_risks[0]:+.1f}%, COPD {diff_risks[1]:+.1f}%, Heart Disease {diff_risks[2]:+.1f}%, Respiratory Infection {diff_risks[3]:+.1f}%, Eye/Nose Irritation {diff_risks[4]:+.1f}%
+
+Summarize what this simulation means for Bengaluru citizens and policymakers in 3–4 sentences. Mention which intervention had the most impact and what the health implications are."""
+
+        s2_summary = call_groq(s2_prompt)
+    st.session_state["s2_cache_key"] = s2_cache_key
+    st.session_state["s2_summary"]   = s2_summary
+else:
+    s2_summary = st.session_state["s2_summary"]
+
+st.markdown("##### 🤖 AI Policy Summary")
+st.info(s2_summary)
+
+# ── Sources ───────────────────────────────────────────────────────────────────
+st.divider()
+with st.expander("📚 Data Sources & References"):
+    st.markdown("""
+    | Statistic | Source |
+    |---|---|
+    | AQI–Asthma risk relationship | WHO Air Quality Guidelines, 2021 |
+    | AQI–Heart disease risk | ICMR-NCDIR India Burden of Disease Study, 2023 |
+    | Vehicle contribution (~35%) | CPCB Source Apportionment Study, Bengaluru, 2022 |
+    | Industrial contribution (~18%) | Karnataka State Pollution Control Board, 2022 |
+    | Green cover loss 78% since 1973 | IISc Urban Ecology Study, 2020 |
+    | Odd-even scheme impact | Delhi Traffic Study, TERI, 2018 |
+    | BS-VI fuel emission reduction | MoRTH India, 2020 |
+
+    > ⚠️ All risk percentages represent **increased likelihood** relative to clean air baseline.
+    > Individual risk depends on duration of exposure, pre-existing conditions, and other factors.
+    """)

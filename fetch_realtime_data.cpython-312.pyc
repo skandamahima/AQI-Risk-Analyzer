@@ -1,0 +1,4 @@
+# test_api.py
+from utils.fetch_realtime_data import fetch_realtime_pollutants
+
+print(fetch_realtime_pollutants())

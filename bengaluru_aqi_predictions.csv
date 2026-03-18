@@ -1,0 +1,214 @@
+import streamlit as st
+import pandas as pd
+import requests
+from utils.fetch_realtime_data import fetch_realtime_pollutants
+from utils.risk_logic import get_risk_level
+from utils.model_loader import load_model
+from utils.theme import inject_background
+
+# Page config
+st.set_page_config(
+    page_title="Personalized AQI Health Risk",
+    layout="centered",
+    initial_sidebar_state="expanded"
+)
+inject_background()
+
+st.title("🌫️ Personalized Air Quality Health Risk System")
+st.markdown("Real-time AQI prediction using live pollutant data + your health profile")
+
+st.divider()
+
+# ── Step 1: Fetch real-time pollutant data ───────────────────────────────────
+st.subheader("📡 Step 1: Live Pollutant Data (Bengaluru)")
+
+with st.spinner("Fetching real-time data from OpenAQ..."):
+    try:
+        pollutants = fetch_realtime_pollutants()
+    except Exception as e:
+        st.error(f"❌ Failed to fetch real-time data: {e}")
+        st.stop()
+
+col1, col2, col3, col4, col5 = st.columns(5)
+col1.metric("PM2.5", f"{round(pollutants['PM2.5'], 2)} µg/m³")
+col2.metric("PM10",  f"{round(pollutants['PM10'],  2)} µg/m³")
+col3.metric("NO2",   f"{round(pollutants['NO2'],   2)} µg/m³")
+col4.metric("CO",    f"{round(pollutants['CO'],    2)} mg/m³")
+col5.metric("SO2",   f"{round(pollutants['SO2'],   2)} µg/m³")
+
+st.divider()
+
+# ── Step 2: Predict AQI using model ─────────────────────────────────────────
+st.subheader("📊 Step 2: Predicted AQI")
+
+try:
+    df         = pd.read_csv("data/bengaluru_aqi_predictions.csv")
+    aqi_series = df["AQI"].dropna().values
+
+    aqi_lag1  = float(aqi_series[-1])
+    aqi_lag2  = float(aqi_series[-2])
+    aqi_roll3 = float(aqi_series[-3:].mean())
+    aqi_roll7 = float(aqi_series[-7:].mean())
+
+    input_data = {
+        "AQI_lag1":  aqi_lag1,
+        "AQI_lag2":  aqi_lag2,
+        "AQI_roll3": aqi_roll3,
+        "AQI_roll7": aqi_roll7,
+        "PM2.5":     pollutants["PM2.5"],
+        "PM10":      pollutants["PM10"],
+        "NO2":       pollutants["NO2"],
+        "CO":        pollutants["CO"],
+        "SO2":       pollutants["SO2"],
+    }
+
+    model, feature_names = load_model()
+    input_df      = pd.DataFrame([input_data])[feature_names]
+    predicted_aqi = float(model.predict(input_df)[0])
+
+except Exception as e:
+    st.error(f"❌ Model prediction failed: {e}")
+    st.stop()
+
+# Store in session for other pages
+st.session_state["predicted_aqi"] = predicted_aqi
+
+st.metric(label="Predicted AQI (from live data + history)", value=round(predicted_aqi, 2))
+
+st.divider()
+
+# ── Step 3: User health profile ──────────────────────────────────────────────
+st.subheader("👤 Step 3: Your Health Profile")
+
+age_group = st.selectbox(
+    "Select Age Group",
+    [
+        "Infant (0–2 yrs)",
+        "Child (3–12 yrs)",
+        "Teen (13–17 yrs)",
+        "Adult (18–60 yrs)",
+        "Elderly (60+ yrs)",
+    ]
+)
+
+health_condition = st.selectbox(
+    "Select Health Condition",
+    [
+        "None",
+        "Asthma",
+        "COPD",
+        "Bronchitis",
+        "Lung Cancer",
+        "Heart Disease",
+        "Diabetes",
+        "Pregnancy",
+        "Allergic Rhinitis",
+    ]
+)
+
+st.divider()
+
+# ── Step 4: Personalized AI-generated risk advice ────────────────────────────
+st.subheader("⚠️ Step 4: Your Personalized Risk Assessment")
+
+risk = get_risk_level(predicted_aqi, age_group, health_condition)
+
+if risk == "Low Risk":
+    st.success(f"✅ Risk Level: {risk}")
+elif risk == "Moderate Risk":
+    st.warning(f"⚠️ Risk Level: {risk}")
+else:
+    st.error(f"🚨 Risk Level: {risk}")
+
+
+# ── Generate AI advice via Claude API ────────────────────────────────────────
+def generate_ai_advice(aqi, age_group, condition, risk_level, pollutants):
+
+    # ── Free Groq API key — get yours at https://console.groq.com ────────────
+    GROQ_API_KEY = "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"
+
+    prompt = f"""You are a public health advisor specializing in air quality and its impact on human health in Indian cities.
+
+A user in Bengaluru, India has the following profile:
+- Age Group: {age_group}
+- Health Condition: {condition}
+- Current Predicted AQI: {round(aqi, 1)}
+- Risk Level (computed): {risk_level}
+- Live Pollutant Readings:
+  - PM2.5: {round(pollutants['PM2.5'], 2)} µg/m³
+  - PM10: {round(pollutants['PM10'], 2)} µg/m³
+  - NO2: {round(pollutants['NO2'], 2)} µg/m³
+  - CO: {round(pollutants['CO'], 2)} mg/m³
+  - SO2: {round(pollutants['SO2'], 2)} µg/m³
+
+Give this person a personalized health advisory. Your response must:
+1. Start by acknowledging their specific risk level and AQI
+2. Mention which pollutant is most concerning for their specific condition
+3. Give 3–4 specific, actionable health precautions tailored to their age group AND health condition
+4. End with one short sentence about when to seek medical help
+
+Keep the tone warm, clear, and practical — like advice from a caring doctor.
+Do NOT use bullet points or numbered lists. Write in 4–5 flowing sentences.
+Do NOT add any disclaimers or preamble. Start directly with the advice."""
+
+    try:
+        response = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {GROQ_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": "llama-3.3-70b-versatile",   # free, fast Llama 3 model on Groq
+                "max_tokens": 1000,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "You are a public health advisor. Give warm, clear, practical health advice."
+                    },
+                    {
+                        "role": "user",
+                        "content": prompt
+                    }
+                ]
+            }
+        )
+
+        if response.status_code != 200:
+            return f"⚠️ API Error {response.status_code}: {response.json()}"
+
+        data = response.json()
+        return data["choices"][0]["message"]["content"].strip()
+
+    except Exception as e:
+        return f"⚠️ Could not generate AI advice: {e}"
+
+
+# Cache advice so it doesn't regenerate on every widget interaction
+cache_key = f"{round(predicted_aqi, 1)}_{age_group}_{health_condition}"
+
+if st.session_state.get("advice_cache_key") != cache_key:
+    with st.spinner("🤖 Generating personalized health advice..."):
+        advice = generate_ai_advice(
+            predicted_aqi, age_group, health_condition, risk, pollutants
+        )
+    st.session_state["advice_cache_key"] = cache_key
+    st.session_state["advice_text"]      = advice
+else:
+    advice = st.session_state["advice_text"]
+
+st.info(f"💡 {advice}")
+
+# ── AQI Reference Guide ───────────────────────────────────────────────────────
+st.divider()
+with st.expander("📖 AQI Reference Guide (India Standard)"):
+    st.markdown("""
+    | AQI Range | Category       | General Health Impact                     |
+    |-----------|----------------|-------------------------------------------|
+    | 0–50      | Good           | Air quality is satisfactory               |
+    | 51–100    | Satisfactory   | Minor discomfort for sensitive people     |
+    | 101–200   | Moderate       | Breathing discomfort for some groups      |
+    | 201–300   | Poor           | Breathing discomfort for most people      |
+    | 301–400   | Very Poor      | Respiratory illness on prolonged exposure |
+    | 401–500   | Severe         | Affects healthy people too                |
+    """)
